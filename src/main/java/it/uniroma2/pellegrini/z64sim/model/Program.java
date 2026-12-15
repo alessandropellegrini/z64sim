@@ -51,7 +51,7 @@ public class Program {
         }
 
         // Add stack space
-        this.addData(new byte[0x400]); // 1KB of stack should be enough for most programs
+        this.addData(new byte[0x1000]); // 4KB of stack space
 
         // This program does not need anymore intermediate assembling information
         this.labels.clear();

@@ -216,4 +216,67 @@ public class InstructionClass3Test {
         assertEquals((byte) 0x02, buf[3]); // RM: src=0, dst=RDX(2) -> 0x02
         assertEquals((byte) 0x01, buf[4]); // shift places = 1 LE32
     }
+
+    // --- %cl variable shift count ---
+
+    @Test
+    @DisplayName("shlq %cl, %rax with rax=1, cl=5 --> result=32")
+    public void testShlCl() throws SimulatorException {
+        OperandRegister reg = new OperandRegister(Register.RAX, 8);
+        SimulatorController.getCpuState().setRAX(1L);
+        SimulatorController.getCpuState().setRCX(5L);
+
+        InstructionClass3 insn = new InstructionClass3("shl", reg, true);
+        insn.run();
+
+        assertEquals(32L, SimulatorController.getCpuState().getRAX());
+        assertEquals("shlq %cl, %rax", insn.toString());
+        assertTrue(insn.isUseCl());
+
+        byte[] buf = insn.getValue();
+        assertEquals((byte) 0x30, buf[0]); // Class 3, Type 0
+        assertEquals((byte) 0xF0, buf[1]); // SS=3, DS=3, DI=0, Mem=0 -> 11 11 00 00 = 0xF0
+        assertEquals((byte) 0x10, buf[3]); // RM: src=RCX(1), dst=RAX(0) -> 0x10
+        assertEquals((byte) 0x00, buf[4]); // no immediate places
+    }
+
+    @Test
+    @DisplayName("shrq %cl, %rax with rax=0x800, cl=3 --> result=0x100")
+    public void testShrCl() throws SimulatorException {
+        OperandRegister reg = new OperandRegister(Register.RAX, 8);
+        SimulatorController.getCpuState().setRAX(0x800L);
+        SimulatorController.getCpuState().setRCX(3L);
+
+        new InstructionClass3("shr", reg, true).run();
+
+        assertEquals(0x100L, SimulatorController.getCpuState().getRAX());
+    }
+
+    @Test
+    @DisplayName("sarl %cl, %eax preserves 32-bit sign bit")
+    public void testSarlClSignPreserved() throws SimulatorException {
+        OperandRegister reg = new OperandRegister(Register.RAX, 4);
+        SimulatorController.getCpuState().setRAX(0x80000000L);
+        SimulatorController.getCpuState().setRCX(4L);
+
+        new InstructionClass3("sar", reg, true).run();
+
+        assertEquals(0xF8000000L, SimulatorController.getCpuState().getRAX());
+    }
+
+    @Test
+    @DisplayName("shlq %cl, %rax with cl=0 is a no-op and preserves flags")
+    public void testShiftClZeroNoOp() throws SimulatorException {
+        OperandRegister reg = new OperandRegister(Register.RAX, 8);
+        SimulatorController.getCpuState().setRAX(0x1234L);
+        SimulatorController.getCpuState().setRCX(0L);
+        SimulatorController.setCF(true);
+        SimulatorController.setZF(true);
+
+        new InstructionClass3("shl", reg, true).run();
+
+        assertEquals(0x1234L, SimulatorController.getCpuState().getRAX());
+        assertTrue(SimulatorController.getCF());
+        assertTrue(SimulatorController.getZF());
+    }
 }

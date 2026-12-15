@@ -219,6 +219,67 @@ public class Assembler {
         return data;
     }
 
+    private byte[] unescapeAsciiString(String rawLiteral) {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        int len = rawLiteral.length() - 1; // exclude closing quote
+        int i = 1; // skip opening quote
+        while (i < len) {
+            char c = rawLiteral.charAt(i++);
+            if (c == '\\' && i < len) {
+                char esc = rawLiteral.charAt(i++);
+                switch (esc) {
+                    case 'n':  out.write('\n'); break;
+                    case 'r':  out.write('\r'); break;
+                    case 't':  out.write('\t'); break;
+                    case 'b':  out.write('\b'); break;
+                    case 'f':  out.write('\f'); break;
+                    case '\\': out.write('\\'); break;
+                    case '\"': out.write('\"'); break;
+                    case '\'': out.write('\''); break;
+                    case '\r':
+                        if (i < len && rawLiteral.charAt(i) == '\n') i++;
+                        break;
+                    case '\n':
+                        break;
+                    case 'x':
+                    case 'X': {
+                        int val = 0;
+                        int digits = 0;
+                        while (i < len && digits < 2) {
+                            int d = Character.digit(rawLiteral.charAt(i), 16);
+                            if (d < 0) break;
+                            val = (val << 4) | d;
+                            i++;
+                            digits++;
+                        }
+                        out.write(val & 0xFF);
+                        break;
+                    }
+                    default:
+                        if (esc >= '0' && esc <= '7') {
+                            int val = esc - '0';
+                            int digits = 1;
+                            while (i < len && digits < 3) {
+                                char oc = rawLiteral.charAt(i);
+                                if (oc < '0' || oc > '7') break;
+                                val = (val << 3) | (oc - '0');
+                                i++;
+                                digits++;
+                            }
+                            out.write(val & 0xFF);
+                        } else {
+                            out.write(esc & 0xFF);
+                        }
+                        break;
+                }
+            } else {
+                out.write(c & 0xFF);
+            }
+        }
+        out.write(0); // NUL terminator
+        return out.toByteArray();
+    }
+
     private byte[] getFilledMemoryArea(int repeat, byte size, long value) throws ParseException {
         byte[] fill = new byte[repeat*size];
         // convert value to bytes
@@ -576,7 +637,7 @@ TOKEN:
 TOKEN:
 { <LABEL: <LABEL_NAME> ":">
 | <LABEL_NAME: ([".","_","a"-"z","0"-"9"])+ >
-| <STRING_LITERAL: "\"" ( ~["\"","\\","\n","\r"] | "\\" ( ["n","t","b","r","f","\\","\'","\""] | ["0"-"7"] (["0"-"7"])?  | ["0"-"3"] ["0"-"7"] ["0"-"7"] | ( ["\n","\r"] | "\r\n")))* "\"">
+| <STRING_LITERAL: "\"" ( ~["\"","\\","\n","\r"] | "\\" ( ["n","t","b","r","f","\\","\'","\""] | "x" ["0"-"9","a"-"f"] (["0"-"9","a"-"f"])? | ["0"-"7"] (["0"-"7"])?  | ["0"-"3"] ["0"-"7"] ["0"-"7"] | ( ["\n","\r"] | "\r\n")))* "\"">
 }
 
 
@@ -715,13 +776,9 @@ void Data() :
                        )*
                      | <ASCII_ASSIGN> t2 = <STRING_LITERAL>
                        {
-                         // Put data in memory
-                         byte[] str = t2.image.substring(1, t2.image.length()).getBytes();
-                         str[str.length - 1] = 0; // Replace last " with \0
+                         // Unescape escape sequences and append NUL terminator
+                         byte[] str = unescapeAsciiString(t2.image);
                          addr = this.program.addData(str);
-
-                        // Add the label
-                        this.program.newLabel(t1.image, new MemoryPointer(addr));
                        }
                      | <FILL_ASSIGN> repeat = Expression() ( "," size = Expression() ( "," value = Expression() )? )?
                        {
@@ -936,10 +993,27 @@ Instruction Instruction() :
                 insn = new InstructionClass2(mnemonic, op1, null);
         }
       |
-        t = <INSN_SHIFT> ( i = FormatK() <COMMA> )? op1 = FormatG()
+        t = <INSN_SHIFT>
+        (
+            LOOKAHEAD(2)
+            (
+                i = FormatK() <COMMA>
+              |
+                t2 = <REG_8> <COMMA>
+            )
+        )?
+        op1 = FormatG()
         {
             // Shift instructions belong all to class 3
-            insn = new InstructionClass3(stripSuffix(t.image), i, (OperandRegister)op1);
+            if (t2 != null) {
+                if (!t2.image.equalsIgnoreCase("%cl")) {
+                    throw new ParseException("Line " + t.beginLine + ": Shift count register must be %cl, found " + t2.image);
+                }
+                insn = new InstructionClass3(stripSuffix(t.image), (OperandRegister) op1, true);
+            } else {
+                int shiftPlaces = (i == -1) ? 1 : i;
+                insn = new InstructionClass3(stripSuffix(t.image), shiftPlaces, (OperandRegister) op1);
+            }
         }
       |
         t = <INSN_BT> { size = getSuffixSize( t.image ); }

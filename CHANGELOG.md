@@ -1,13 +1,8 @@
-## v1.2.1
+## v1.2.2
 
-* Headless CLI mode for batch execution and automated testing
-* Headless execution support in Devices registry
-* JSON-driven device configuration and machine-readable execution report
-* Minor visibility updates in SimulatorController for headless integration
-* Small bugfixes to muops animations
-* Muops animations can be exported
-* Fix a bug where unaligned memory access crashed the simulator
-* When restarting an already-assembled program, the CPU state is reset
+* Shift instructions can now use %cl for the shift count
+* .ascii directive correctly maps escape characters to the ASCII encoding
+* Stack size is increased to 4 KB.
 
-**Full Changelog**: https://github.com/alessandropellegrini/z64sim/compare/v1.0.0...v1.2.1
+**Full Changelog**: https://github.com/alessandropellegrini/z64sim/compare/v1.2.1...v1.2.2
 

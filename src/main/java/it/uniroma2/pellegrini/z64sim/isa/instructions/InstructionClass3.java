@@ -18,19 +18,32 @@ public class InstructionClass3 extends Instruction {
 
     private static final String[] MNEMONICS = {"sal", "sar", "shr", "rcl", "rcr", "rol", "ror"};
 
-    // TODO: make consistent with src and dest. Can use RCX as source when explicit places is given
     private final int places;
+    private final boolean useCl;
     private final OperandRegister reg;
 
     public InstructionClass3(String mnemonic, int p, OperandRegister r) {
         super(mnemonic, 3);
         this.places = p;
+        this.useCl = false;
+        this.reg = r;
+        this.setSize(8);
+    }
+
+    public InstructionClass3(String mnemonic, OperandRegister r, boolean useCl) {
+        super(mnemonic, 3);
+        this.places = useCl ? 0 : 1;
+        this.useCl = useCl;
         this.reg = r;
         this.setSize(8);
     }
 
     public int getPlaces() {
         return this.places;
+    }
+
+    public boolean isUseCl() {
+        return this.useCl;
     }
 
     public OperandRegister getReg() {
@@ -48,16 +61,31 @@ public class InstructionClass3 extends Instruction {
     protected byte[] encode() {
         byte[] buf = new byte[this.size];
         buf[0] = encodeOpcode(getType());
-        buf[1] = encodeMode(sizeToSsDs(this.reg.getSize()), sizeToSsDs(this.reg.getSize()), 2, 0);
-        buf[2] = encodeSib(0, 0, 0, 0);
-        buf[3] = encodeRm(0, this.reg.getRegister());
-        writeLE32(buf, 4, this.places);
+        if (this.useCl) {
+            buf[1] = encodeMode(sizeToSsDs(this.reg.getSize()), sizeToSsDs(this.reg.getSize()), 0, 0);
+            buf[2] = encodeSib(0, 0, 0, 0);
+            buf[3] = encodeRm(it.uniroma2.pellegrini.z64sim.isa.registers.Register.RCX, this.reg.getRegister());
+            writeLE32(buf, 4, 0);
+        } else {
+            buf[1] = encodeMode(sizeToSsDs(this.reg.getSize()), sizeToSsDs(this.reg.getSize()), 2, 0);
+            buf[2] = encodeSib(0, 0, 0, 0);
+            buf[3] = encodeRm(0, this.reg.getRegister());
+            writeLE32(buf, 4, this.places);
+        }
         return buf;
     }
 
     @Override
     public void run() throws SimulatorException {
         Long value = SimulatorController.getOperandValue(this.reg);
+
+        int shiftCount = this.useCl
+                ? (int) (SimulatorController.getCpuState().getRCX() & 0x3FL)
+                : this.places;
+
+        if (this.useCl && shiftCount == 0) {
+            return;
+        }
 
         int bitWidth = this.reg.getSize() * 8;
         long mask = 0;
@@ -84,28 +112,37 @@ public class InstructionClass3 extends Instruction {
         switch(mnemonic) {
             case "sal":
             case "shl":
-                result = (value << places) & mask;
+                result = (shiftCount >= bitWidth) ? 0L : ((value << shiftCount) & mask);
                 SimulatorController.updateFlags(-1, -1, result, this.reg.getSize(), false);
                 SimulatorController.setCF(msb != 0);
-                if(places == 1) {
+                if(shiftCount == 1) {
                     SimulatorController.setOF(((result & msbMask) ^ msb) != 0);
                 }
                 break;
-            case "sar":
+            case "sar": {
                 // SAR = Shift Arithmetic Right: preserves sign bit
-                result = (value >> places) & mask;
+                long signedVal;
+                switch(this.reg.getSize()) {
+                    case 1: signedVal = (byte) value.longValue(); break;
+                    case 2: signedVal = (short) value.longValue(); break;
+                    case 4: signedVal = (int) value.longValue(); break;
+                    default: signedVal = value; break;
+                }
+                int clamped = Math.min(shiftCount, bitWidth - 1);
+                result = (signedVal >> clamped) & mask;
                 SimulatorController.updateFlags(-1, -1, result, this.reg.getSize(), false);
                 SimulatorController.setCF(lsb != 0);
-                if(places == 1) {
+                if(shiftCount == 1) {
                     SimulatorController.setOF(false);
                 }
                 break;
+            }
             case "shr":
                 // SHR = Shift Logical Right: fills with zeros
-                result = (value >>> places) & mask;
+                result = (shiftCount >= bitWidth) ? 0L : (((value & mask) >>> shiftCount) & mask);
                 SimulatorController.updateFlags(-1, -1, result, this.reg.getSize(), false);
                 SimulatorController.setCF(lsb != 0);
-                if(places == 1) {
+                if(shiftCount == 1) {
                     SimulatorController.setOF(msb != 0);
                 }
                 break;
@@ -113,13 +150,13 @@ public class InstructionClass3 extends Instruction {
                 // RCL = Rotate through Carry Left
                 result = value;
                 boolean cf = SimulatorController.getCF();
-                for(int i = 0; i < places; i++) {
+                for(int i = 0; i < shiftCount; i++) {
                     boolean oldMsb = (result & msbMask) != 0;
                     result = ((result << 1) & mask) | (cf ? 1 : 0);
                     cf = oldMsb;
                 }
                 SimulatorController.setCF(cf);
-                if(places == 1) {
+                if(shiftCount == 1) {
                     SimulatorController.setOF(((result & msbMask) != 0) != cf);
                 }
                 break;
@@ -128,13 +165,13 @@ public class InstructionClass3 extends Instruction {
                 // RCR = Rotate through Carry Right
                 result = value;
                 boolean cf = SimulatorController.getCF();
-                for(int i = 0; i < places; i++) {
+                for(int i = 0; i < shiftCount; i++) {
                     boolean oldLsb = (result & 1) != 0;
                     result = ((result >>> 1) & mask) | (cf ? msbMask : 0);
                     cf = oldLsb;
                 }
                 SimulatorController.setCF(cf);
-                if(places == 1) {
+                if(shiftCount == 1) {
                     long resultMsb = result & msbMask;
                     long resultMsb1 = result & (msbMask >>> 1);
                     SimulatorController.setOF((resultMsb == 0) == (resultMsb1 != 0));
@@ -143,20 +180,20 @@ public class InstructionClass3 extends Instruction {
             }
             case "rol": {
                 // ROL = Rotate Left
-                int count = places % bitWidth;
-                result = ((value << count) | (value >>> (bitWidth - count))) & mask;
+                int count = shiftCount % bitWidth;
+                result = (count == 0) ? (value & mask) : (((value << count) | ((value & mask) >>> (bitWidth - count))) & mask);
                 SimulatorController.setCF((result & 1) != 0);
-                if(places == 1) {
+                if(shiftCount == 1) {
                     SimulatorController.setOF(((result & msbMask) == 0) == ((result & 1) != 0));
                 }
                 break;
             }
             case "ror": {
                 // ROR = Rotate Right
-                int count = places % bitWidth;
-                result = ((value >>> count) | (value << (bitWidth - count))) & mask;
+                int count = shiftCount % bitWidth;
+                result = (count == 0) ? (value & mask) : ((((value & mask) >>> count) | (value << (bitWidth - count))) & mask);
                 SimulatorController.setCF((result & msbMask) != 0);
-                if(places == 1) {
+                if(shiftCount == 1) {
                     long resultMsb = result & msbMask;
                     long resultMsb1 = result & (msbMask >>> 1);
                     SimulatorController.setOF((resultMsb == 0) == (resultMsb1 != 0));
@@ -173,6 +210,9 @@ public class InstructionClass3 extends Instruction {
     @Override
     public String toString() {
         try {
+            if (this.useCl) {
+                return this.mnemonic + this.reg.getSizeSuffix() + " %cl, " + this.reg;
+            }
             return this.mnemonic + this.reg.getSizeSuffix() + " $" + this.places + ", " + this.reg;
         } catch(DisassembleException e) {
             throw new RuntimeException(e);

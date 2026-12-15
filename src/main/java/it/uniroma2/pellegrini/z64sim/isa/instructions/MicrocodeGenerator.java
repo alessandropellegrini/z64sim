@@ -547,8 +547,9 @@ public class MicrocodeGenerator {
         if(shiftOp.equals("SAL"))
             shiftOp = "SHL";
 
+        String countStr = insn.isUseCl() ? "CL" : String.valueOf(insn.getPlaces());
         ops.add("TEMP2" + ARROW + regN);
-        ops.add(regN + ARROW + "SHIFTER_OUT[" + shiftOp + ", " + insn.getPlaces() + "]");
+        ops.add(regN + ARROW + "SHIFTER_OUT[" + shiftOp + ", " + countStr + "]");
 
         return ops;
     }
