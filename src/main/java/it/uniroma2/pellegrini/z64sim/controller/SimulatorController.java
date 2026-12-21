@@ -469,10 +469,12 @@ public class SimulatorController extends Controller {
 
         if (halted) {
             // CPU is halted — skip fetch/execute, but check for interrupts
-            if (cpuState.getIF() && Devices.getInstance().isIRQPending()) {
+            if (cpuState.getIF() && Devices.getInstance().isIRQPending()
+                    && handleInterrupt()) {
+                // Leave the halted state only if an interrupt was actually
+                // dispatched: hlt waits until the next real interrupt.
                 halted = false;
                 cpuState.setHalted(false);
-                handleInterrupt();
             }
             return;
         }
@@ -485,10 +487,12 @@ public class SimulatorController extends Controller {
             cpuState.setHalted(true);
             // RIP already points past hlt — the halted flag prevents
             // re-fetching. Check immediately for pending interrupts.
-            if (cpuState.getIF() && Devices.getInstance().isIRQPending()) {
+            if (cpuState.getIF() && Devices.getInstance().isIRQPending()
+                    && handleInterrupt()) {
+                // Leave the halted state only if an interrupt was actually
+                // dispatched: hlt waits until the next real interrupt.
                 halted = false;
                 cpuState.setHalted(false);
-                handleInterrupt();
             }
             return;
         }
@@ -519,9 +523,9 @@ public class SimulatorController extends Controller {
      * with INT_REQ set wins. The interrupt entry sequence:
      * push RFLAGS, push RIP, clear IF, jump to IVT handler.
      */
-    private void handleInterrupt() {
+    private boolean handleInterrupt() {
         DeviceMapping winner = Devices.getInstance().pollInterrupt();
-        if (winner == null) return;  // spurious — counter desynchronized
+        if (winner == null) return false;  // spurious — counter desynchronized
 
         long rsp = cpuState.getRSP();
 
@@ -544,6 +548,7 @@ public class SimulatorController extends Controller {
         int ivn = winner.getIvn();
         long handlerAddress = readQwordFromMemory(ivn * 8L);
         cpuState.setRIP(handlerAddress);
+        return true;
     }
 
     /**

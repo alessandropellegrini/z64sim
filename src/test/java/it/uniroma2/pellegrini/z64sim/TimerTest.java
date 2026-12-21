@@ -91,6 +91,12 @@ public class TimerTest {
     }
 
     private void dispatchInterrupt() {
+        // Poll first, like SimulatorController.handleInterrupt(): a spurious
+        // IRQ (e.g. a late timer of a device from a previous test) must not
+        // push a frame and clear IF without jumping to a handler.
+        DeviceMapping winner = Devices.getInstance().pollInterrupt();
+        if (winner == null) return;
+
         long rsp = SimulatorController.getCpuState().getRSP();
         long savedFlags = SimulatorController.getCpuState().getFlags();
         SimulatorController.getCpuState().setIF(false);
@@ -100,12 +106,9 @@ public class TimerTest {
         writeQword(rsp, savedFlags);
         SimulatorController.getCpuState().setRegisterValue(Register.RSP, rsp);
 
-        DeviceMapping winner = Devices.getInstance().pollInterrupt();
-        if (winner != null) {
-            int ivn = winner.getIvn();
-            long handlerAddress = readQword(ivn * 8L);
-            SimulatorController.getCpuState().setRIP(handlerAddress);
-        }
+        int ivn = winner.getIvn();
+        long handlerAddress = readQword(ivn * 8L);
+        SimulatorController.getCpuState().setRIP(handlerAddress);
     }
 
     private void writeQword(long address, long value) {

@@ -207,7 +207,10 @@ public class Devices extends AbstractTableModel {
      * @return true if {@code irqCount > 0}
      */
     public boolean isIRQPending() {
-        return irqCount.get() > 0;
+        // The counter is a fast path; confirm on the daisy chain so that a
+        // stale count (e.g. a late timer of a device no longer registered)
+        // does not report a phantom IRQ.
+        return irqCount.get() > 0 && pollInterrupt() != null;
     }
 
     /**
