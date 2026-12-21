@@ -22,12 +22,15 @@ public class Z64ccMain {
     public static final class Options {
         public final List<Path> inputs = new ArrayList<>();
         public final List<Path> includePaths = new ArrayList<>();
+        public final List<Path> libraryPaths = new ArrayList<>();
+        public final List<String> libraries = new ArrayList<>();
         public final Map<String, String> defines = new LinkedHashMap<>();
         public Path outputPath = null;
         public boolean emitAsmOnly = false;     // -S
         public boolean compileObjOnly = false;  // -c
+        public boolean createArchive = false;   // --ar
+        public boolean freestanding = false;    // -ffreestanding
         public boolean emitStartStub = true;    // disabled by -nostartfiles / --no-start
-        public boolean optimize = true;         // -O1 default, -O0 disables
         public boolean verboseAsm = false;      // -fverbose-asm
         public boolean dumpAst = false;         // --dump-ast
         public long orgAddress = 0x800L;        // --org <addr>
@@ -70,12 +73,12 @@ public class Z64ccMain {
                 opts.emitAsmOnly = true;
             } else if (a.equals("-c")) {
                 opts.compileObjOnly = true;
+            } else if (a.equals("--ar")) {
+                opts.createArchive = true;
+            } else if (a.equals("-ffreestanding")) {
+                opts.freestanding = true;
             } else if (a.equals("-nostartfiles") || a.equals("--no-start")) {
                 opts.emitStartStub = false;
-            } else if (a.equals("-O0")) {
-                opts.optimize = false;
-            } else if (a.equals("-O1") || a.equals("-O2")) {
-                opts.optimize = true;
             } else if (a.equals("-fverbose-asm")) {
                 opts.verboseAsm = true;
             } else if (a.equals("--dump-ast")) {
@@ -88,6 +91,14 @@ public class Z64ccMain {
                 opts.includePaths.add(Paths.get(args[++i]));
             } else if (a.startsWith("-I") && a.length() > 2) {
                 opts.includePaths.add(Paths.get(a.substring(2)));
+            } else if (a.equals("-L") && i + 1 < args.length) {
+                opts.libraryPaths.add(Paths.get(args[++i]));
+            } else if (a.startsWith("-L") && a.length() > 2) {
+                opts.libraryPaths.add(Paths.get(a.substring(2)));
+            } else if (a.equals("-l") && i + 1 < args.length) {
+                opts.libraries.add(args[++i]);
+            } else if (a.startsWith("-l") && a.length() > 2) {
+                opts.libraries.add(a.substring(2));
             } else if (a.equals("-D") && i + 1 < args.length) {
                 parseDefine(args[++i], opts.defines);
             } else if (a.startsWith("-D") && a.length() > 2) {
@@ -141,8 +152,30 @@ public class Z64ccMain {
             return;
         }
 
-        // Single .c file -> direct ET_EXEC via z64sim Assembler
-        if (opts.inputs.size() == 1 && opts.inputs.get(0).toString().endsWith(".c")) {
+        if (opts.createArchive) {
+            List<Z64Archive.Member> members = new ArrayList<>();
+            int tuIdx = 0;
+            for (Path in : opts.inputs) {
+                Z64BinaryFormat.ObjectFile obj;
+                if (in.toString().endsWith(".z64o")) {
+                    try (InputStream is = Files.newInputStream(in)) {
+                        obj = Z64BinaryFormat.readObject(is);
+                    }
+                } else {
+                    CompiledUnit cu = compileFileToAsm(in, opts, tuIdx++);
+                    obj = Z64ObjectWriter.assembleToObject(cu.asmSource, cu.globalSymbols);
+                }
+                members.add(new Z64Archive.Member(in.getFileName().toString(), obj));
+            }
+            Path out = opts.outputPath != null ? opts.outputPath : Paths.get("libout.z64a");
+            try (OutputStream os = Files.newOutputStream(out)) {
+                Z64Archive.write(new Z64Archive(members), os);
+            }
+            return;
+        }
+
+        // Single .c file with no archives -> direct ET_EXEC via z64sim Assembler
+        if (opts.inputs.size() == 1 && opts.inputs.get(0).toString().endsWith(".c") && opts.libraries.isEmpty()) {
             Path in = opts.inputs.get(0);
             CompiledUnit cu = compileFileToAsm(in, opts, 0);
             if (opts.dumpAst) dumpAst(cu.tu);
@@ -154,11 +187,17 @@ public class Z64ccMain {
             return;
         }
 
-        // Multiple inputs (.c and/or .z64o) -> compile .c to .z64o and link via Z64Linker
+        // Multiple inputs (.c, .z64o, .z64a) and/or -l<lib> -> compile and link via Z64Linker
         List<Z64BinaryFormat.ObjectFile> objects = new ArrayList<>();
+        List<Z64Archive> archives = new ArrayList<>();
         int tuIdx = 0;
         for (Path in : opts.inputs) {
-            if (in.toString().endsWith(".z64o")) {
+            String name = in.toString();
+            if (name.endsWith(".z64a")) {
+                try (InputStream is = Files.newInputStream(in)) {
+                    archives.add(Z64Archive.read(is));
+                }
+            } else if (name.endsWith(".z64o")) {
                 try (InputStream is = Files.newInputStream(in)) {
                     objects.add(Z64BinaryFormat.readObject(is));
                 }
@@ -168,11 +207,28 @@ public class Z64ccMain {
                 objects.add(Z64ObjectWriter.assembleToObject(cu.asmSource, cu.globalSymbols));
             }
         }
-        Z64BinaryFormat.ExecFile exec = Z64Linker.link(objects, opts.orgAddress);
+        for (String lib : opts.libraries) {
+            Path resolved = resolveLibrary(lib, opts.libraryPaths);
+            try (InputStream is = Files.newInputStream(resolved)) {
+                archives.add(Z64Archive.read(is));
+            }
+        }
+        Z64BinaryFormat.ExecFile exec = Z64Linker.link(objects, archives, opts.orgAddress);
         Path out = opts.outputPath != null ? opts.outputPath : Paths.get("a.z64");
         try (OutputStream os = Files.newOutputStream(out)) {
             Z64BinaryFormat.writeExec(exec, os);
         }
+    }
+
+    private static Path resolveLibrary(String libName, List<Path> searchDirs) {
+        String fileName = "lib" + libName + ".z64a";
+        for (Path dir : searchDirs) {
+            Path p = dir.resolve(fileName);
+            if (Files.isRegularFile(p)) return p;
+        }
+        Path cwd = Paths.get(fileName);
+        if (Files.isRegularFile(cwd)) return cwd;
+        throw new CompileException("library not found: -l" + libName + " (expected " + fileName + ")");
     }
 
     public static final class CompiledUnit {
@@ -203,7 +259,7 @@ public class Z64ccMain {
         SemanticAnalyzer sema = new SemanticAnalyzer();
         sema.analyze(tu);
         CodeGenerator codegen = new CodeGenerator(sema, opts.orgAddress, opts.emitStartStub,
-                opts.optimize, opts.verboseAsm, tuIndex);
+                opts.verboseAsm, tuIndex);
         AsmBuilder asm = codegen.generate(tu);
 
         Set<String> globals = new LinkedHashSet<>();
@@ -252,12 +308,15 @@ public class Z64ccMain {
         System.out.println("Options:");
         System.out.println("  -S                  Emit z64 assembly (.asm) only (for z64sim)");
         System.out.println("  -c                  Compile to relocatable object file (.z64o)");
+        System.out.println("  --ar                Package .z64o/.c inputs into a static archive (.z64a)");
         System.out.println("  -o <file>           Write output to <file>");
         System.out.println("  --org <addr>        Set .org / load_address (default: 0x800)");
         System.out.println("  -nostartfiles       Omit __start trampoline (alias: --no-start)");
+        System.out.println("  -ffreestanding      Freestanding mode (no hosted runtime assumptions)");
         System.out.println("  -I <dir>            Add include search directory");
+        System.out.println("  -L <dir>            Add library search directory");
+        System.out.println("  -l <name>           Link against lib<name>.z64a (selective linking)");
         System.out.println("  -D <NAME[=VAL]>     Define preprocessor macro");
-        System.out.println("  -O0 / -O1           Disable / enable peephole optimization (default: -O1)");
         System.out.println("  -fverbose-asm       Include source-level comments in generated assembly");
         System.out.println("  --dump-ast          Print top-level AST summary");
     }

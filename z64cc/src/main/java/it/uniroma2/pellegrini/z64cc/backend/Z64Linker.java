@@ -20,9 +20,85 @@ public final class Z64Linker {
     }
 
     public static Z64BinaryFormat.ExecFile link(List<Z64BinaryFormat.ObjectFile> objects, long loadAddress) {
+        return link(objects, Collections.emptyList(), loadAddress);
+    }
+
+    /**
+     * Links explicit object files together with static archives (.z64a), pulling in
+     * only archive members that satisfy unresolved EXTERN symbol references (fixed-point).
+     */
+    public static Z64BinaryFormat.ExecFile link(List<Z64BinaryFormat.ObjectFile> objects,
+                                                List<Z64Archive> archives,
+                                                long loadAddress) {
         if (objects == null || objects.isEmpty()) {
             throw new CompileException("linker: no input object files");
         }
+        List<Z64BinaryFormat.ObjectFile> resolved = resolveArchiveMembers(objects, archives);
+        return linkResolved(resolved, loadAddress);
+    }
+
+    /**
+     * Returns the list of object files after selectively extracting needed archive members.
+     */
+    public static List<Z64BinaryFormat.ObjectFile> resolveArchiveMembers(
+            List<Z64BinaryFormat.ObjectFile> objects,
+            List<Z64Archive> archives) {
+        List<Z64BinaryFormat.ObjectFile> selected = new ArrayList<>(objects);
+        if (archives == null || archives.isEmpty()) {
+            return selected;
+        }
+
+        Set<String> definedGlobals = new HashSet<>();
+        Set<String> unresolved = new LinkedHashSet<>();
+        for (Z64BinaryFormat.ObjectFile obj : selected) {
+            collectSymbols(obj, definedGlobals, unresolved);
+        }
+        unresolved.removeAll(definedGlobals);
+
+        Set<Z64Archive.Member> pulled = Collections.newSetFromMap(new IdentityHashMap<>());
+        boolean progress = true;
+        while (progress && !unresolved.isEmpty()) {
+            progress = false;
+            for (Z64Archive ar : archives) {
+                for (Z64Archive.Member m : ar.getMembers()) {
+                    if (pulled.contains(m)) continue;
+                    if (providesAny(m.object, unresolved)) {
+                        pulled.add(m);
+                        selected.add(m.object);
+                        collectSymbols(m.object, definedGlobals, unresolved);
+                        unresolved.removeAll(definedGlobals);
+                        progress = true;
+                    }
+                }
+            }
+        }
+        return selected;
+    }
+
+    private static void collectSymbols(Z64BinaryFormat.ObjectFile obj,
+                                       Set<String> definedGlobals,
+                                       Set<String> unresolved) {
+        for (Z64BinaryFormat.ObjSymbol s : obj.symbols) {
+            if (s.section == Z64BinaryFormat.SEC_UNDEF && s.binding == Z64BinaryFormat.BIND_EXTERN) {
+                unresolved.add(s.name);
+            } else if (s.section != Z64BinaryFormat.SEC_UNDEF && s.binding == Z64BinaryFormat.BIND_GLOBAL) {
+                definedGlobals.add(s.name);
+            }
+        }
+    }
+
+    private static boolean providesAny(Z64BinaryFormat.ObjectFile obj, Set<String> needed) {
+        for (Z64BinaryFormat.ObjSymbol s : obj.symbols) {
+            if (s.section != Z64BinaryFormat.SEC_UNDEF
+                    && s.binding == Z64BinaryFormat.BIND_GLOBAL
+                    && needed.contains(s.name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Z64BinaryFormat.ExecFile linkResolved(List<Z64BinaryFormat.ObjectFile> objects, long loadAddress) {
 
         // Step 1: Layout all .data sections first, starting at loadAddress
         long[] dataBases = new long[objects.size()];

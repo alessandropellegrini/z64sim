@@ -35,6 +35,12 @@ public final class Symbol {
     public Integer interruptVector;
     /** Explicit alignment from _Alignas (0 if default). */
     public int explicitAlign;
+    /** True if the symbol's address is ever taken (&x, "m" asm constraint, etc.). */
+    public boolean addressTaken;
+    /** Virtual register index (>= 0) if promoted out of stack, else -1. */
+    public int vreg = -1;
+    /** Preferred physical ABI register for parameters (e.g. "%rdi"), else null. */
+    public String preferredReg;
 
     public Symbol(String name, Kind kind, Type type, SourceLocation location, boolean isStatic, boolean isExtern) {
         this.name = name;

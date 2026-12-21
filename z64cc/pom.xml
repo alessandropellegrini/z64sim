@@ -17,6 +17,7 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.source>1.8</maven.compiler.source>
         <maven.compiler.target>1.8</maven.compiler.target>
+        <jpackage.type>APP_IMAGE</jpackage.type>
     </properties>
 
     <dependencies>
@@ -92,4 +93,73 @@
             </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <!--
+          Build a self-contained native macOS / Linux / Windows CLI application
+          wrapping z64cc.jar via JDK's jpackage:
+            mvn -f z64cc/pom.xml package -Pnative
+          Override installer type if desired (DMG, PKG, DEB, RPM, MSI, EXE):
+            mvn -f z64cc/pom.xml package -Pnative -Djpackage.type=DMG
+        -->
+        <profile>
+            <id>native</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-resources-plugin</artifactId>
+                        <version>3.3.1</version>
+                        <executions>
+                            <execution>
+                                <id>stage-jpackage-input</id>
+                                <phase>package</phase>
+                                <goals>
+                                    <goal>copy-resources</goal>
+                                </goals>
+                                <configuration>
+                                    <outputDirectory>${project.build.directory}/jpackage-input</outputDirectory>
+                                    <resources>
+                                        <resource>
+                                            <directory>${project.build.directory}</directory>
+                                            <includes>
+                                                <include>z64cc.jar</include>
+                                            </includes>
+                                        </resource>
+                                    </resources>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+
+                    <plugin>
+                        <groupId>org.panteleyev</groupId>
+                        <artifactId>jpackage-maven-plugin</artifactId>
+                        <version>1.6.5</version>
+                        <executions>
+                            <execution>
+                                <id>build-native-app</id>
+                                <phase>package</phase>
+                                <goals>
+                                    <goal>jpackage</goal>
+                                </goals>
+                                <configuration>
+                                    <name>z64cc</name>
+                                    <appVersion>${project.version}</appVersion>
+                                    <vendor>Alessandro Pellegrini</vendor>
+                                    <description>C11 Compiler and Linker for the z64 Architecture</description>
+                                    <type>${jpackage.type}</type>
+                                    <input>${project.build.directory}/jpackage-input</input>
+                                    <destination>${project.build.directory}/dist</destination>
+                                    <mainJar>z64cc.jar</mainJar>
+                                    <mainClass>it.uniroma2.pellegrini.z64cc.Z64ccMain</mainClass>
+                                    <winConsole>true</winConsole>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>

@@ -27,6 +27,7 @@ public class SemanticAnalyzer {
     private Scope currentScope = new Scope(null);
     private Decl.Function currentFunction = null;
     private int currentStackBytes = 0;
+    private final List<Symbol> currentFnLocals = new ArrayList<>();
     private int loopDepth = 0;
     private final Deque<Stmt.Switch> switchStack = new ArrayDeque<>();
     private final List<Decl.Var> staticLocals = new ArrayList<>();
@@ -266,6 +267,8 @@ public class SemanticAnalyzer {
         // Analyze function body
         Decl.Function prevFn = currentFunction;
         int prevStack = currentStackBytes;
+        List<Symbol> prevLocals = new ArrayList<>(currentFnLocals);
+        currentFnLocals.clear();
         currentFunction = fn;
         currentStackBytes = 0;
 
@@ -277,6 +280,7 @@ public class SemanticAnalyzer {
         } else if (fn.returnsViaHiddenPtr) {
             allocStackSlot(8, 8);
         }
+        String[] argRegs = {"%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"};
         for (int i = 0; i < fn.params.size(); i++) {
             Decl.Param p = fn.params.get(i);
             Type pt = p.type.resolvedType;
@@ -285,15 +289,21 @@ public class SemanticAnalyzer {
             if (fn.variadic && i < regArgCount) {
                 int regSlot = fn.returnsViaHiddenPtr ? (i + 1) : i;
                 psym.stackOffset = -48 + regSlot * 8;
+                psym.addressTaken = true;
             } else if (i < regArgCount && !pt.isStructOrUnion()) {
                 psym.stackOffset = allocStackSlot(Math.max(8, pt.getSize()), Math.max(8, pt.getAlignment()));
+                int regSlot = fn.returnsViaHiddenPtr ? (i + 1) : i;
+                psym.preferredReg = argRegs[regSlot];
             } else if (i < regArgCount) {
                 psym.stackOffset = allocStackSlot(pt.getSize(), Math.max(8, pt.getAlignment()));
+                psym.addressTaken = true;
             } else {
                 // Passed on stack above saved %rbp and return address: 16(%rbp), 24(%rbp), ...
                 psym.stackOffset = 16 + (i - regArgCount) * 8;
+                psym.addressTaken = true;
             }
             p.symbol = psym;
+            currentFnLocals.add(psym);
             if (p.name != null) {
                 currentScope.defineSymbol(p.name, psym);
             }
@@ -301,10 +311,23 @@ public class SemanticAnalyzer {
 
         analyzeBlockItems(fn.body.items);
 
+        // Promote non-address-taken scalar params & locals to virtual registers
+        if (!fn.variadic && fn.interruptVector == null) {
+            int nextVreg = 0;
+            for (Symbol localSym : currentFnLocals) {
+                if (!localSym.addressTaken && localSym.stackOffset < 0
+                        && localSym.type != null && localSym.type.isScalar() && localSym.explicitAlign == 0) {
+                    localSym.vreg = nextVreg++;
+                }
+            }
+        }
+
         popScope();
         fn.frameSize = Type.alignUp(currentStackBytes, 8);
         currentFunction = prevFn;
         currentStackBytes = prevStack;
+        currentFnLocals.clear();
+        currentFnLocals.addAll(prevLocals);
     }
 
     private int allocStackSlot(int size, int align) {
@@ -486,9 +509,13 @@ public class SemanticAnalyzer {
             Stmt.InlineAsm ia = (Stmt.InlineAsm) s;
             for (Stmt.AsmOperand op : ia.outputs) {
                 analyzeExpr(op.expr);
+                markAddressTaken(op.expr);
             }
             for (Stmt.AsmOperand op : ia.inputs) {
                 analyzeExpr(op.expr);
+                if (op.constraint.contains("m")) {
+                    markAddressTaken(op.expr);
+                }
             }
         }
     }
@@ -515,7 +542,9 @@ public class SemanticAnalyzer {
         sym.explicitAlign = v.explicitAlign;
         int align = Math.max(t.getAlignment(), v.explicitAlign);
         sym.stackOffset = allocStackSlot(t.getSize(), align);
+        if (!t.isScalar()) sym.addressTaken = true;
         v.symbol = sym;
+        currentFnLocals.add(sym);
         currentScope.defineSymbol(v.name, sym);
 
         if (v.init != null) {
@@ -572,6 +601,7 @@ public class SemanticAnalyzer {
                             && ((Expr.Member) u.operand).resolvedField.isBitfield()) {
                         throw new CompileException(u.location, "cannot take address of bitfield");
                     }
+                    markAddressTaken(u.operand);
                     expr.type = Type.pointerTo(ot);
                     return expr.type;
                 case "*": {
@@ -783,6 +813,14 @@ public class SemanticAnalyzer {
             return target;
         }
         throw new CompileException(expr.location, "unhandled expression node: " + expr.getClass().getSimpleName());
+    }
+
+    private void markAddressTaken(Expr e) {
+        if (e instanceof Expr.Ident && ((Expr.Ident) e).symbol != null) {
+            ((Expr.Ident) e).symbol.addressTaken = true;
+        } else if (e instanceof Expr.Member) {
+            markAddressTaken(((Expr.Member) e).base);
+        }
     }
 
     private Type checkBuiltinCall(String name, Expr.Call call) {
