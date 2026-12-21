@@ -6,5 +6,5 @@
 * .ascii directive correctly maps escape characters to the ASCII encoding
 * Stack size is increased to 4 KB.
 
-**Full Changelog**: https://github.com/alessandropellegrini/z64sim/compare/v1.2.1...v1.2.2
+**Full Changelog**: https://github.com/alessandropellegrini/z64sim/compare/v1.2.1...v1.3.0
 
