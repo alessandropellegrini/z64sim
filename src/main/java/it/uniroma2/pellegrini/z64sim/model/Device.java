@@ -206,6 +206,21 @@ public abstract class Device {
     protected void onSimulationStop() {
     }
 
+    /**
+     * Return the component that must own the keyboard focus while the
+     * simulation runs (e.g. an input device's GUI), or {@code null} if this
+     * device does not take keyboard input.
+     * <p>
+     * Queried on the EDT after all devices' {@link #onSimulationStart()} GUI
+     * code has run. If any device returns a non-null component, the framework
+     * makes sure that it ends up with the focus once all device windows have
+     * been opened, regardless of how many devices exist or their order.
+     * Default implementation returns {@code null}.
+     */
+    protected java.awt.Component getKeyboardFocusComponent() {
+        return null;
+    }
+
     @Override
     public String toString() {
         return getDescriptor().getDeviceName();

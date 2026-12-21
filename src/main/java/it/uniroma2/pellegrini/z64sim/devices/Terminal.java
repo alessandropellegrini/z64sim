@@ -166,6 +166,9 @@ public class Terminal extends Device {
 
     @Override
     protected void onSimulationStart() {
+        clearBuffer();
+        cursorRow = 0;
+        cursorCol = 0;
         SwingUtilities.invokeLater(() -> {
             frame = new JFrame("Terminal");
             frame.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);

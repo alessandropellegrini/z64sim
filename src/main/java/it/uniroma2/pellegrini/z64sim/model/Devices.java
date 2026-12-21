@@ -8,7 +8,15 @@ import it.uniroma2.pellegrini.z64sim.PropertyBroker;
 import it.uniroma2.pellegrini.z64sim.devices.Dmac;
 
 import javax.swing.table.AbstractTableModel;
+import javax.swing.SwingUtilities;
+import java.awt.AWTEvent;
+import java.awt.Component;
 import java.awt.GraphicsEnvironment;
+import java.awt.Toolkit;
+import java.awt.Window;
+import java.awt.event.AWTEventListener;
+import java.awt.event.HierarchyEvent;
+import java.awt.event.WindowEvent;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -224,8 +232,62 @@ public class Devices extends AbstractTableModel {
      */
     public void notifySimulationStart() {
         if (GraphicsEnvironment.isHeadless()) return;
+        stopFocusArbitration();
+        // While device GUIs are being created, no window may activate itself
+        // on show: the window manager would activate them asynchronously and
+        // in arbitrary order, so the last one would steal the keyboard focus.
+        // Hierarchy events are delivered synchronously while a window becomes
+        // displayable, i.e. before it is actually shown.
+        windowOpenGuard = ev -> {
+            HierarchyEvent he = (HierarchyEvent) ev;
+            if ((he.getChangeFlags() & HierarchyEvent.DISPLAYABILITY_CHANGED) != 0
+                    && he.getChanged() instanceof Window && he.getChanged().isDisplayable()) {
+                ((Window) he.getChanged()).setAutoRequestFocus(false);
+            }
+        };
+        Toolkit.getDefaultToolkit().addAWTEventListener(windowOpenGuard, AWTEvent.HIERARCHY_EVENT_MASK);
         for (DeviceMapping mapping : allDevicesOrdered) {
             mapping.getDevice().onSimulationStart();
+        }
+        // Devices build their GUIs via invokeLater: queue the arbitration
+        // behind them so that every device window already exists.
+        SwingUtilities.invokeLater(this::startFocusArbitration);
+    }
+
+    // ---- Keyboard focus arbitration ----
+
+    private AWTEventListener windowOpenGuard;
+
+    /**
+     * Give the keyboard focus to the (first) device that asks for it, via
+     * {@link Device#getKeyboardFocusComponent()}. Runs on the EDT after all
+     * device windows have been created without activating themselves.
+     */
+    private void startFocusArbitration() {
+        if (windowOpenGuard != null) {
+            Toolkit.getDefaultToolkit().removeAWTEventListener(windowOpenGuard);
+            windowOpenGuard = null;
+        }
+        for (DeviceMapping mapping : allDevicesOrdered) {
+            Component c = mapping.getDevice().getKeyboardFocusComponent();
+            if (c != null) {
+                Window w = SwingUtilities.getWindowAncestor(c);
+                if (w != null) {
+                    w.setAutoRequestFocus(true);
+                    w.toFront();
+                }
+                // Cross-window request: activates the device window, whereas
+                // toFront() / requestFocusInWindow() alone may not (e.g. macOS).
+                c.requestFocus();
+                return;
+            }
+        }
+    }
+
+    private void stopFocusArbitration() {
+        if (windowOpenGuard != null) {
+            Toolkit.getDefaultToolkit().removeAWTEventListener(windowOpenGuard);
+            windowOpenGuard = null;
         }
     }
 
@@ -234,6 +296,7 @@ public class Devices extends AbstractTableModel {
      */
     public void notifySimulationStop() {
         if (GraphicsEnvironment.isHeadless()) return;
+        SwingUtilities.invokeLater(this::stopFocusArbitration);
         for (DeviceMapping mapping : allDevicesOrdered) {
             mapping.getDevice().onSimulationStop();
         }

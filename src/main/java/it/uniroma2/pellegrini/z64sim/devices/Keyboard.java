@@ -10,9 +10,13 @@ import it.uniroma2.pellegrini.z64sim.model.IoPortDescriptor;
 
 import javax.swing.*;
 import java.awt.*;
+import java.awt.event.KeyAdapter;
+import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.geom.RoundRectangle2D;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * Keyboard Device — interrupt-driven input via a clickable on-screen keyboard.
@@ -42,6 +46,7 @@ public class Keyboard extends Device {
 
     private JFrame frame;
     private KeyboardPanel panel;
+    private KeyEventDispatcher dispatcher;
 
     public Keyboard() {
         onRead("DATA", () -> data);
@@ -81,15 +86,33 @@ public class Keyboard extends Device {
 
             panel = new KeyboardPanel();
             frame.setContentPane(panel);
+            panel.setFocusable(true);
+            panel.setFocusTraversalKeysEnabled(false); // deliver Tab to us
             frame.pack();
             frame.setLocationRelativeTo(null);
+            frame.addWindowFocusListener(new java.awt.event.WindowAdapter() {
+                @Override
+                public void windowGainedFocus(java.awt.event.WindowEvent e) {
+                    if (panel != null) panel.requestFocusInWindow();
+                }
+            });
             frame.setVisible(true);
         });
     }
 
     @Override
+    protected Component getKeyboardFocusComponent() {
+        return panel;
+    }
+
+    @Override
     protected void onSimulationStop() {
         SwingUtilities.invokeLater(() -> {
+            if (dispatcher != null) {
+                KeyboardFocusManager.getCurrentKeyboardFocusManager()
+                        .removeKeyEventDispatcher(dispatcher);
+                dispatcher = null;
+            }
             if (frame != null) {
                 frame.dispose();
                 frame = null;
@@ -178,6 +201,8 @@ public class Keyboard extends Device {
         private final Rectangle[][] keyRects;
         private int hoverRow = -1, hoverCol = -1;
         private int pressRow = -1, pressCol = -1;
+        /** Physical keys currently held, mapped to their {row, col} on the layout. */
+        private final Map<Integer, int[]> physHeld = new HashMap<>();
 
         KeyboardPanel() {
             setBackground(BG_COLOR);
@@ -258,7 +283,110 @@ public class Keyboard extends Device {
                 }
             };
             addMouseListener(ma);
+            addMouseListener(new MouseAdapter() {
+                @Override
+                public void mousePressed(MouseEvent e) {
+                    requestFocusInWindow();
+                }
+            });
+
+            // Physical keyboard: characters come from keyTyped (honours Shift
+            // and the host layout); highlighting follows keyPressed/Released.
+            final KeyAdapter physKeys = new KeyAdapter() {
+                @Override
+                public void keyPressed(KeyEvent e) {
+                    int[] pos = findKey(e);
+                    if (pos != null) {
+                        physHeld.put(e.getKeyCode(), pos);
+                        repaint();
+                    }
+                }
+
+                @Override
+                public void keyReleased(KeyEvent e) {
+                    if (physHeld.remove(e.getKeyCode()) != null) repaint();
+                }
+
+                @Override
+                public void keyTyped(KeyEvent e) {
+                    if (e.isMetaDown() || e.isAltDown()) return;
+                    char ch = e.getKeyChar();
+                    if (ch == '\r') ch = '\n';
+                    if (ch == 0x7F) ch = '\b';   // Delete -> Backspace
+                    if (ch > 0 && ch < 0x80) {
+                        Keyboard.this.keyPressed(ch);
+                    }
+                }
+            };
+            // A global dispatcher guarantees delivery whichever child of the
+            // keyboard window holds the focus (or none, right after opening).
+            Keyboard.this.dispatcher = e -> {
+                Window w = e.getComponent() == null ? null
+                        : (e.getComponent() instanceof Window ? (Window) e.getComponent()
+                        : SwingUtilities.getWindowAncestor(e.getComponent()));
+                if (frame != null && w == frame) {
+                    switch (e.getID()) {
+                        case KeyEvent.KEY_PRESSED:  physKeys.keyPressed(e);  break;
+                        case KeyEvent.KEY_RELEASED: physKeys.keyReleased(e); break;
+                        case KeyEvent.KEY_TYPED:    physKeys.keyTyped(e);    break;
+                        default: return false;
+                    }
+                    return true;
+                }
+                return false;
+            };
+            KeyboardFocusManager.getCurrentKeyboardFocusManager()
+                    .addKeyEventDispatcher(Keyboard.this.dispatcher);
+            addFocusListener(new java.awt.event.FocusAdapter() {
+                @Override
+                public void focusLost(java.awt.event.FocusEvent e) {
+                    physHeld.clear();
+                    repaint();
+                }
+            });
             addMouseMotionListener(ma);
+        }
+
+        /** Map a physical key event to a virtual key position, or null. */
+        private int[] findKey(KeyEvent e) {
+            int code = e.getKeyCode();
+            int ascii;
+            switch (code) {
+                case KeyEvent.VK_ENTER:      ascii = '\n'; break;
+                case KeyEvent.VK_BACK_SPACE:
+                case KeyEvent.VK_DELETE:     ascii = '\b'; break;
+                case KeyEvent.VK_TAB:        ascii = '\t'; break;
+                case KeyEvent.VK_SPACE:      ascii = ' ';  break;
+                case KeyEvent.VK_BACK_QUOTE: ascii = '`';  break;
+                case KeyEvent.VK_MINUS:      ascii = '-';  break;
+                case KeyEvent.VK_EQUALS:     ascii = '=';  break;
+                case KeyEvent.VK_OPEN_BRACKET:  ascii = '['; break;
+                case KeyEvent.VK_CLOSE_BRACKET: ascii = ']'; break;
+                case KeyEvent.VK_BACK_SLASH: ascii = '\\'; break;
+                case KeyEvent.VK_SEMICOLON:  ascii = ';';  break;
+                case KeyEvent.VK_QUOTE:      ascii = '\''; break;
+                case KeyEvent.VK_COMMA:      ascii = ',';  break;
+                case KeyEvent.VK_PERIOD:     ascii = '.';  break;
+                case KeyEvent.VK_SLASH:      ascii = '/';  break;
+                default:
+                    if (code >= KeyEvent.VK_A && code <= KeyEvent.VK_Z) {
+                        ascii = Character.toLowerCase((char) code);
+                    } else if (code >= KeyEvent.VK_0 && code <= KeyEvent.VK_9) {
+                        ascii = code;
+                    } else {
+                        return null;
+                    }
+            }
+            for (int r = 0; r < LAYOUT.length; r++)
+                for (int c = 0; c < LAYOUT[r].length; c++)
+                    if (LAYOUT[r][c].ascii == ascii) return new int[]{r, c};
+            return null;
+        }
+
+        private boolean isPhysHeld(int r, int c) {
+            for (int[] pos : physHeld.values())
+                if (pos[0] == r && pos[1] == c) return true;
+            return false;
         }
 
         private int[] hitTest(int mx, int my) {
@@ -296,7 +424,7 @@ public class Keyboard extends Device {
 
             // Determine fill colour
             Color fill;
-            if (r == pressRow && c == pressCol) {
+            if ((r == pressRow && c == pressCol) || isPhysHeld(r, c)) {
                 fill = KEY_PRESSED;
             } else if (r == hoverRow && c == hoverCol) {
                 fill = KEY_HOVER;
